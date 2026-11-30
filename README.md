@@ -123,7 +123,7 @@ The tray app also serves a web interface at **http://localhost:8765**. To open i
 | Settings | The main settings from `config.yaml` (downloads at once, free-space limit, H.264, quiet hours, check times). Save writes only the changed lines, so your comments stay. A backup of the old file goes in `config_backups\`, and the last 20 are kept. Restart the tray app to apply changes |
 | Log | The live log, with a filter |
 
-By default it's only reachable from this PC. To use it from your phone or another computer on your network, set `host: 0.0.0.0` in the config, then open `http://<this PC's name or IP>:8765`. No password is needed. If you want one, set `password:`; the browser will then ask for it, and any username works. Windows Firewall may ask whether to allow Python on private networks the first time. To turn the web interface off completely, set `enabled: false`.
+By default it's only reachable from this PC. To use it from your phone or another computer on your network, set `host: 0.0.0.0` in the config, then open `http://<this PC's name or IP>:8765`. No password is needed, but without one anyone on your network can change channels, settings and downloads. Only do this on a network you trust. If you want a password, set `password:`; the browser will then ask for it, and any username works. The password is saved as plain text in `config.yaml`, and it is sent unencrypted over your network, so it protects against casual access, not against someone watching your network traffic. Windows Firewall may ask whether to allow Python on private networks the first time. To turn the web interface off completely, set `enabled: false`.
 
 ### Screenshots
 

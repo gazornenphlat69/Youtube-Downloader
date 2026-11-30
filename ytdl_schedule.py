@@ -18,6 +18,7 @@ When a channel is due:
 import datetime as dt
 import json
 import re
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -100,12 +101,16 @@ class Scheduler:
 
         def fetch(item):
             name, cid = item
-            try:
-                req = urllib.request.Request(FEED_URL.format(cid), headers={"User-Agent": UA})
-                root = ET.fromstring(urllib.request.urlopen(req, timeout=20).read())
-                return name, [e.findtext("a:published", "", NS) for e in root.findall("a:entry", NS)]
-            except Exception:
-                return name, None
+            # One retry after a short pause, so a single blip doesn't leave a channel unlearned.
+            for attempt in (1, 2):
+                try:
+                    req = urllib.request.Request(FEED_URL.format(cid), headers={"User-Agent": UA})
+                    root = ET.fromstring(urllib.request.urlopen(req, timeout=20).read())
+                    return name, [e.findtext("a:published", "", NS) for e in root.findall("a:entry", NS)]
+                except Exception:
+                    if attempt == 1:
+                        time.sleep(5)
+            return name, None
 
         ok = 0
         with ThreadPoolExecutor(max_workers=8) as pool:

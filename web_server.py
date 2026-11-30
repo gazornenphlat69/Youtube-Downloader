@@ -31,6 +31,9 @@ HERE = Path(__file__).resolve().parent
 WEB_DIR = HERE / "web"
 
 
+# Only these hosts may be fetched by "Test a link", so the web UI can't be used as a general fetcher.
+YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
+
 class WebApp:
     """Glue between HTTP requests and the running tray app (runner)."""
 
@@ -47,6 +50,7 @@ class WebApp:
         self.title_lock = threading.Lock()
         self.title_queue = []             # urls waiting for a title
         self.title_retry = {}             # url -> time to try again (after a failure)
+        self.title_fails = {}             # url -> failed attempts in a row (for back-off)
         self.title_busy = False           # is the lookup thread running?
 
     # ---------- helpers ----------
@@ -267,15 +271,22 @@ class WebApp:
             with self.title_lock:
                 if title:
                     self.titles[url] = title
+                    self.title_fails.pop(url, None)
                 else:
-                    self.title_retry[url] = time.time() + 600   # try again in 10 minutes
+                    # Back off: 10, 20, 40 ... minutes, capped at 6 hours.
+                    n = self.title_fails.get(url, 0) + 1
+                    self.title_fails[url] = n
+                    self.title_retry[url] = time.time() + min(600 * 2 ** (n - 1), 6 * 3600)
                 if not self.title_queue:
                     fc.save_titles(self.titles_file, self.titles)
 
     def test_link(self, body):
         """Check one link with yt-dlp (no download): returns the title or the reason it failed."""
         url = str(body.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")):
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        is_youtube = any(host == d or host.endswith("." + d) for d in YOUTUBE_HOSTS)
+        if parsed.scheme not in ("http", "https") or not is_youtube:
             return {"ok": False, "error": "Paste a full YouTube link (starting with https://)."}
         opts = getattr(self.runner, "link_opts", {}) or {}
         cmd = ["yt-dlp", "--simulate", "--no-warnings", "--no-playlist",

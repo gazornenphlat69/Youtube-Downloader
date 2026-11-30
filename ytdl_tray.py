@@ -493,6 +493,12 @@ class Runner:
         icon.stop()
 
 
+def web_open_without_password(opts):
+    """True when the web interface can be reached from other devices with no password."""
+    host = str(opts.get("host") or "127.0.0.1")
+    return host not in ("127.0.0.1", "localhost", "::1") and not str(opts.get("password") or "")
+
+
 def main():
     if already_running():
         message_box("ytdl tray is already running - check your system tray.")
@@ -529,7 +535,12 @@ def main():
     )
     r.icon = pystray.Icon("ytdl", make_icon("idle"), "ytdl", menu)
     threading.Thread(target=r.loop, daemon=True).start()
-    r.icon.run()
+    open_lan = WEB_ENABLED and web_open_without_password(WEB_OPTS)
+    # Notify once the icon is showing, so the warning is seen (a log line is not).
+    r.icon.run(setup=(lambda icon: r.notify(
+        "Anyone on your network can change channels, settings and downloads. "
+        "Set a password with web: password: in config.yaml, or set host back to 127.0.0.1.",
+        "Web interface has no password") if open_lan else None))
 
 
 if __name__ == "__main__":

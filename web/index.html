@@ -772,12 +772,19 @@ $("#fa-list").addEventListener("click", e => {
 $("#fa-all").addEventListener("change", e => { fsel = e.target.checked ? new Set(failed.map(r => r.url)) : new Set(); renderFailed(); });
 // Saves the whole failed list as a plain .txt file, one video per line:
 // date, list name and link, separated by tabs (same layout as failed.txt).
-$("#fa-export").addEventListener("click", () => {
+$("#fa-export").addEventListener("click", async () => {
+  try {
+    // Re-read the list so the file matches what is on disk right now.
+    failed = (await api("/api/failed")).rows;
+    renderFailed();
+  } catch (e) { toast(e.message, true); return; }
+  if (!failed.length) { toast("Nothing to export"); return; }
   const text = failed.map(r => `${r.when}\t${r.list}\t${r.url}`).join("\n") + "\n";
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `failed-${new Date().toISOString().slice(0, 10)}.txt`;
+  const d = new Date(), pad = n => String(n).padStart(2, "0");   // local date, not UTC
+  a.download = `failed-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.txt`;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   toast(`Exported ${failed.length} failed video(s)`);
