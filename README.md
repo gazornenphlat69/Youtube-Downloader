@@ -14,7 +14,7 @@ Downloads the YouTube URLs that FlexGet puts in your list files. It runs several
 | `web_server.py`, `web/index.html` | Web interface |
 | `flexget_channels.py` | Shared code for reading and editing the FlexGet config and looking up channels |
 
-Keep all three files in the same folder.
+Keep the files together in one folder, including the `web` and `tests` folders.
 
 ## Requirements
 
@@ -24,12 +24,21 @@ Keep all three files in the same folder.
 - **FlexGet**, only needed for the tray app
 - Python libraries:
   ```
-  pip install pyyaml pystray pillow
+  pip install -r requirements.txt
   ```
+
+Check the programs are installed. Each command should print a version number. If one says it isn't found, install that program and add it to your PATH:
+```
+yt-dlp --version
+ffmpeg -version
+node --version
+flexget --version
+```
+`python ytdl.py` stops with a message if `yt-dlp` is missing, and warns if `ffmpeg` is missing.
 
 ## Quick start
 
-1. Edit the paths in `config.yaml`.
+1. Copy `config.example.yaml` to `config.yaml`, or run `python ytdl.py` once and it will create the file. Then edit the paths in `config.yaml`.
 2. Make sure FlexGet writes its `.txt` lists to the `lists_dir` folder.
 3. Test a single run:
    ```

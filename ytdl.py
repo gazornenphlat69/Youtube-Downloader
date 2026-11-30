@@ -66,6 +66,18 @@ space_low = threading.Event()     # set when the download drive is nearly full
 
 
 # ---------- config ----------
+def setting_number(d, key, default, kind, lo=None, hi=None):
+    """Reads one number from config.yaml. A wrong value raises ValueError with a plain message."""
+    raw = d.get(key, default)
+    try:
+        value = kind(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' must be a number, but config.yaml has {raw!r}")
+    if (lo is not None and value < lo) or (hi is not None and value > hi):
+        raise ValueError(f"'{key}' must be between {lo} and {hi}, but config.yaml has {raw!r}")
+    return value
+
+
 class Config:
     def __init__(self, path: Path):
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -77,19 +89,25 @@ class Config:
         self.cookies = Path(p["cookies"]) if p.get("cookies") else None
         self.node = p.get("node")
 
-        self.workers = int(d.get("workers", 3))
-        self.fragments = int(d.get("fragments", 10))
+        self.workers = setting_number(d, "workers", 3, int, 1, 8)
+        self.fragments = setting_number(d, "fragments", 10, int, 1)
         self.min_date = str(d.get("min_date") or "")
-        self.sleep_min = int(d.get("sleep_min", 5))
-        self.sleep_max = int(d.get("sleep_max", 15))
-        self.max_fails = int(d.get("max_fails", 3))
+        if self.min_date and (len(self.min_date) != 8 or not self.min_date.isdigit()):
+            raise ValueError(f"'min_date' must be blank or 8 digits such as 20260101, "
+                             f"but config.yaml has {self.min_date!r}")
+        self.sleep_min = setting_number(d, "sleep_min", 5, int, 0)
+        self.sleep_max = setting_number(d, "sleep_max", 15, int, 0)
+        if self.sleep_min > self.sleep_max:
+            raise ValueError(f"'sleep_min' ({self.sleep_min}) is bigger than 'sleep_max' "
+                             f"({self.sleep_max}) in config.yaml")
+        self.max_fails = setting_number(d, "max_fails", 3, int, 1, 20)
         self.keep_urls = bool(d.get("keep_urls", False))
         self.skip_live = bool(d.get("skip_live", True))
         self.date_in_filename = bool(d.get("date_in_filename", False))
         default_name = ("%(upload_date)s - %(channel)s - %(title)s.%(ext)s"
                         if self.date_in_filename else "%(channel)s - %(title)s.%(ext)s")
         self.filename = d.get("filename", default_name)
-        self.min_free_gb = float(d.get("min_free_gb", 5))          # 0 = don't check
+        self.min_free_gb = setting_number(d, "min_free_gb", 5, float, 0, 10000)  # 0 = don't check
         self.separate_archives = bool(d.get("separate_archives", False))
         self.prefer_h264 = bool(d.get("prefer_h264", False))
 
@@ -148,6 +166,8 @@ def read_urls(listfile: Path):
         url = parts[0]
         fmt = parts[1].lower() if len(parts) > 1 else None
         if fmt and fmt != "video" and fmt not in AUDIO_FORMATS:
+            print(f"Warning: {listfile.name}: '{parts[1]}' after {url} is not a known format, "
+                  f"so it will use the list's default format.", flush=True)
             fmt = None
         if url not in seen:
             seen.add(url)
@@ -334,6 +354,16 @@ def main():
     except yaml.YAMLError as e:
         print(f"Config file has a mistake:\n{e}")
         return 2
+    except (ValueError, TypeError) as e:
+        print(f"Config problem: {e}")
+        print("Fix that setting in config.yaml, or change it on the web Settings page.")
+        return 2
+
+    if not shutil.which("yt-dlp"):
+        print("yt-dlp was not found. Install it (pip install -U yt-dlp), make sure it is on your PATH, then run again.")
+        return 2
+    if not shutil.which("ffmpeg"):
+        print("Warning: ffmpeg was not found. Video merging and audio conversion will fail until it is installed and on your PATH.")
 
     if args.update:
         subprocess.run(["yt-dlp", "-U"])
@@ -376,10 +406,17 @@ def main():
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(run_job, *j, args): j[1] for j in jobs}
         for f in as_completed(futures):
-            result = f.result()
+            url = futures[f]
+            try:
+                result = f.result()
+            except Exception as e:
+                # Unexpected error in one job: count it as failed and keep going.
+                result = "failed"
+                with print_lock:
+                    print(f"[{url}] unexpected error, counted as failed: {e}", flush=True)
             counts[result] += 1
             if result == "gave_up":
-                gave_up_urls.append(futures[f])
+                gave_up_urls.append(url)
 
     write_summary(counts, gave_up_urls)
 

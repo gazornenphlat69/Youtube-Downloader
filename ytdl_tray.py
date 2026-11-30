@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -205,10 +206,14 @@ class Runner:
         return False
 
     def run_flexget(self):
-        """Runs FlexGet for the channels that are due. Returns how many were checked."""
+        """Runs FlexGet for the channels that are due. Returns how many were checked.
+        A channel is only marked as checked when its FlexGet run exits 0. A failed run is
+        retried at the next check instead of waiting for the weekly safety net."""
         if not self.sched:
             self.set_status("Running FlexGet (all channels)", "busy")
-            self.run(FLEXGET_CMD, "flexget")
+            code = self.run(FLEXGET_CMD, "flexget")
+            if code != 0:
+                self.flexget_failed(code, "all channels")
             return -1
         try:
             if self.sched.refresh():
@@ -222,22 +227,39 @@ class Runner:
             log(f"Scheduler error, checking everything: {e}")
             names, due = None, None
         self.force_all = False
+        checked = []
         if due is None or (names and len(due) == len(names)):
             self.set_status("Running FlexGet (all channels)", "busy")
-            self.run(FLEXGET_CMD, "flexget")
+            code = self.run(FLEXGET_CMD, "flexget")
+            if code == 0:
+                checked = due or []
+            else:
+                self.flexget_failed(code, "all channels")
         elif due:
             self.set_status(f"Running FlexGet ({len(due)} channel(s) due)", "busy")
             log("Due: " + ", ".join(due))
             for i in range(0, len(due), TASKS_PER_CALL):
                 if self.stopping.is_set():
                     break
-                self.run(FLEXGET_CMD + ["--tasks"] + due[i:i + TASKS_PER_CALL], "flexget")
+                chunk = due[i:i + TASKS_PER_CALL]
+                code = self.run(FLEXGET_CMD + ["--tasks"] + chunk, "flexget")
+                if code == 0:
+                    checked += chunk
+                else:
+                    self.flexget_failed(code, ", ".join(chunk))
         else:
             log("No channels due")
             return 0
-        if due:
-            self.sched.mark_checked(due)
-        return len(due) if due else -1
+        if checked:
+            self.sched.mark_checked(checked)
+        return len(checked)
+
+    def flexget_failed(self, code, what):
+        """Logs and notifies when FlexGet did not finish. Those channels stay due."""
+        log(f"FlexGet did not finish for {what} (exit {code}). They will be checked again soon.")
+        self.notify(f"FlexGet did not finish (exit {code}) for {what}. It will try again soon.",
+                    "FlexGet failed")
+
     def set_status(self, text, state=None):
         self.status = text
         if state:
@@ -284,7 +306,11 @@ class Runner:
         if state.get("last_update") == today:
             return
         self.set_status("Updating yt-dlp", "busy")
-        self.run(UPDATE_CMD, "yt-dlp update")
+        code = self.run(UPDATE_CMD, "yt-dlp update")
+        if code != 0:
+            # Not stamped, so the next check tries again.
+            log(f"yt-dlp update did not finish (exit {code}). It will be tried again at the next check.")
+            return
         state["last_update"] = today
         tmp = TRAY_STATE.with_suffix(TRAY_STATE.suffix + ".tmp")
         tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
@@ -313,56 +339,68 @@ class Runner:
 
     # ---------- main loop ----------
     def loop(self):
+        """Runs check-and-download cycles until the tray quits. If a cycle fails, the error
+        is logged and the cycle is retried after a minute, so the tray never goes quiet."""
         while not self.stopping.is_set():
-            while self.paused.is_set() and not self.stopping.is_set():
-                time.sleep(1)
-            if self.stopping.is_set():
-                break
+            try:
+                self.cycle()
+            except Exception as e:
+                log("Tray loop error, retrying in a minute:\n" + traceback.format_exc())
+                self.notify(f"Something went wrong ({e}). Retrying in a minute.", "ytdl error")
+                self.stopping.wait(60)
 
-            # Quiet hours: no checks or downloads until the window ends.
-            # "Run now" still goes ahead (force_all is set).
-            until = None if self.force_all or not QUIET_RANGE else \
-                quiet_until(dt.datetime.now(), QUIET_RANGE)
-            if until:
-                self.set_status(f"Quiet hours - resumes {until:%H:%M}", "idle")
-                self.wake.clear()
-                self.wake.wait(timeout=min(300, max(1, (until - dt.datetime.now()).total_seconds())))
-                continue
+    def cycle(self):
+        """One pass: wait out quiet hours and pauses, update yt-dlp, run FlexGet and ytdl,
+        then sleep until the next check."""
+        while self.paused.is_set() and not self.stopping.is_set():
+            time.sleep(1)
+        if self.stopping.is_set():
+            return
 
-            self.maybe_update_ytdlp()
-            if self.stopping.is_set():
-                break
-
-            self.last_flexget = time.time()
-            self.run_flexget()
-            if self.stopping.is_set():
-                break
-
-            if self.lists_have_urls():
-                self.set_status("Downloading (ytdl)", "busy")
-                code = self.run(YTDL_CMD, "ytdl")
-                if self.stopping.is_set():
-                    break
-                self.report(code)
-                if self.paused.is_set():
-                    continue    # cookies problem - wait for Resume at the top
-
+        # Quiet hours: no checks or downloads until the window ends.
+        # "Run now" still goes ahead (force_all is set).
+        until = None if self.force_all or not QUIET_RANGE else \
+            quiet_until(dt.datetime.now(), QUIET_RANGE)
+        if until:
+            self.set_status(f"Quiet hours - resumes {until:%H:%M}", "idle")
             self.wake.clear()
-            if self.sched:
-                next_run, n = self.sched.next_due()
-                self.next_count = n
-                self.set_status(f"Idle - next check {dt.datetime.fromtimestamp(next_run):%a %H:%M}"
-                                f" ({n} channel{'s' if n != 1 else ''})", "idle")
-            else:
-                next_run = self.last_flexget + FLEXGET_INTERVAL * 60
-                self.next_count = None
-                self.set_status(f"Idle - next FlexGet at "
-                                f"{dt.datetime.fromtimestamp(next_run):%H:%M}", "idle")
-            self.next_run = next_run
-            while time.time() < next_run and not self.stopping.is_set():
-                if self.wake.wait(timeout=5):
-                    log("Run now requested")
-                    break
+            self.wake.wait(timeout=min(300, max(1, (until - dt.datetime.now()).total_seconds())))
+            return
+
+        self.maybe_update_ytdlp()
+        if self.stopping.is_set():
+            return
+
+        self.last_flexget = time.time()
+        self.run_flexget()
+        if self.stopping.is_set():
+            return
+
+        if self.lists_have_urls():
+            self.set_status("Downloading (ytdl)", "busy")
+            code = self.run(YTDL_CMD, "ytdl")
+            if self.stopping.is_set():
+                return
+            self.report(code)
+            if self.paused.is_set():
+                return    # cookies problem - wait for Resume at the top
+
+        self.wake.clear()
+        if self.sched:
+            next_run, n = self.sched.next_due()
+            self.next_count = n
+            self.set_status(f"Idle - next check {dt.datetime.fromtimestamp(next_run):%a %H:%M}"
+                            f" ({n} channel{'s' if n != 1 else ''})", "idle")
+        else:
+            next_run = self.last_flexget + FLEXGET_INTERVAL * 60
+            self.next_count = None
+            self.set_status(f"Idle - next FlexGet at "
+                            f"{dt.datetime.fromtimestamp(next_run):%H:%M}", "idle")
+        self.next_run = next_run
+        while time.time() < next_run and not self.stopping.is_set():
+            if self.wake.wait(timeout=5):
+                log("Run now requested")
+                break
 
     # ---------- menu actions ----------
     def run_now(self, icon, item):
